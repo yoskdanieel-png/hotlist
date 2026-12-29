@@ -48,6 +48,13 @@
           border-radius:6px; padding:3px 12px; font-size:12px; margin-top:2px; cursor:pointer; }
   .empty{ display:none; color:var(--muted); font-size:13px; padding:4px 0; }
   #status{ font-size:12px; color:var(--muted); margin-top:12px; }
+
+  /* 链接卡片（用于 X / Instagram 等无公开 API 的平台） */
+  .link-card{ display:block; text-align:center; padding:18px 10px; border-radius:10px;
+              border:1px dashed var(--line); color:var(--link); text-decoration:none; font-size:14px; }
+  .link-card:hover{ background:rgba(128,128,128,.06); }
+  .link-card small{ display:block; color:var(--muted); font-size:12px; margin-top:4px; }
+
   @media (max-width:560px){
     body{ padding:12px; }
     .search{ width:130px; }
@@ -74,13 +81,36 @@
   <div id="status">加载中…</div>
 
 <script>
+/*
+ * type: 'api'  → fetch 获取 JSON 列表
+ * type: 'link' → 不 fetch，直接渲染跳转卡片
+ *
+ * api 类型可选配置：
+ *   dataPath: 从响应对象中提取列表的路径（默认直接使用响应体）
+ *   例如小宇宙 API 返回 { data: [...] }，则 dataPath: 'data'
+ */
 const SOURCES = [
-  { name:'微博', color:'#e5484d', url:'https://60s.viki.moe/v3/weibo' },
-  { name:'知乎', color:'#1a73e8', url:'https://60s.viki.moe/v3/zhihu' },
-  { name:'百度', color:'#4285f4', url:'https://60s.viki.moe/v3/baidu/hot' },
-  { name:'抖音', color:'#2b2b2b', url:'https://60s.viki.moe/v3/douyin' },
-  { name:'B站',  color:'#fb7299', url:'https://60s.viki.moe/v3/bili' },
-  { name:'头条', color:'#d81e06', url:'https://60s.viki.moe/v3/toutiao' }
+  { name:'微博',   color:'#e5484d', url:'https://60s.viki.moe/v3/weibo', type:'api' },
+  { name:'知乎',   color:'#1a73e8', url:'https://60s.viki.moe/v3/zhihu', type:'api' },
+  { name:'百度',   color:'#4285f4', url:'https://60s.viki.moe/v3/baidu/hot', type:'api' },
+  { name:'抖音',   color:'#2b2b2b', url:'https://60s.viki.moe/v3/douyin', type:'api' },
+  { name:'B站',    color:'#fb7299', url:'https://60s.viki.moe/v3/bili', type:'api' },
+  { name:'头条',   color:'#d81e06', url:'https://60s.viki.moe/v3/toutiao', type:'api' },
+
+  // 小红书：60s API 的 v2 端点，返回结构与微博/知乎兼容
+  { name:'小红书', color:'#ff2442', url:'https://60s.viki.moe/v2/rednote', type:'api' },
+
+  // 小宇宙：使用订阅增长排行榜（日增长）作为“热门”替代
+  // 响应为 { data: [...] }，需要 dataPath 提取
+  { name:'小宇宙', color:'#f5a623',
+    url:'https://api.xyzrank.top/v1/stats?sort_by=daily_change&limit=10',
+    type:'api', dataPath:'data' },
+
+  // X / Instagram：无稳定免费公开热榜 JSON API，降级为链接卡片
+  { name:'X', color:'#000000', url:'https://trends24.in/', type:'link',
+    linkText:'打开 X 趋势榜', linkNote:'通过 trends24.in 查看' },
+  { name:'Instagram', color:'#e1306c', url:'https://www.instagram.com/explore/tags/', type:'link',
+    linkText:'打开 Instagram 探索', linkNote:'查看热门标签与内容' }
 ];
 
 const grid = document.getElementById('grid');
@@ -103,18 +133,34 @@ function head(s){
 SOURCES.forEach(s => {
   const sec = document.createElement('section');
   sec.id = 'card-' + s.name;
-  sec.innerHTML = head(s) + '<div class="err">加载中…</div>';
+  sec.innerHTML = head(s) + (s.type === 'link'
+    ? '<a class="link-card" href="'+esc(s.url)+'" target="_blank" rel="noopener">'+esc(s.linkText)+'<small>'+esc(s.linkNote)+'</small></a>'
+    : '<div class="err">加载中…</div>');
   grid.appendChild(sec);
 });
 
-/* 渲染列表 */
+/* 从响应中提取列表（兼容数组 和 { data: [...] } 两种结构） */
+function extractList(data, dataPath){
+  if(Array.isArray(data)) return data;
+  if(dataPath && data && typeof data === 'object'){
+    const v = dataPath.split('.').reduce((o, k) => (o == null ? o : o[k]), data);
+    if(Array.isArray(v)) return v;
+  }
+  // 常见兜底：如果响应本身有 data 数组
+  if(data && Array.isArray(data.data)) return data.data;
+  return null;
+}
+
+/* 渲染列表卡片 */
 function renderCard(s, list){
   const card = document.getElementById('card-' + s.name);
   const items = list.map(x => {
-    const key = s.name + '|' + x.title;
+    const title = x.title || x.name || '';
+    const link = x.url || x.link || '#';
+    const key = s.name + '|' + title;
     const on = FAVS.has(key);
     return '<li data-key="' + esc(key) + '"><span class="li-inner">' +
-      '<a href="' + esc(x.url || x.link || '#') + '" target="_blank" rel="noopener">' + esc(x.title) + '</a>' +
+      '<a href="' + esc(link) + '" target="_blank" rel="noopener">' + esc(title) + '</a>' +
       '<button class="fav' + (on ? ' on' : '') + '" data-key="' + esc(key) + '" title="收藏">' + (on ? '★' : '☆') + '</button>' +
       '</span></li>';
   }).join('');
@@ -145,16 +191,19 @@ function applyFilter(){
   });
 }
 
-/* 加载单个源（失败自动重试一次） */
+/* 加载单个 api 源（失败自动重试一次） */
 async function loadOne(s, retry = 1){
+  if(s.type === 'link') return; // 链接卡片已初始化，无需 fetch
+
   try{
     const res = await fetch(s.url);
     if(!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
-    if(!Array.isArray(data)) throw new Error('bad');
-    const list = data.slice(0, 10).filter(x => x && x.title);
-    if(!list.length) throw new Error('empty');
-    renderCard(s, list);
+    const list = extractList(data, s.dataPath);
+    if(!list) throw new Error('bad');
+    const filtered = list.slice(0, 10).filter(x => x && (x.title || x.name));
+    if(!filtered.length) throw new Error('empty');
+    renderCard(s, filtered);
   }catch(e){
     if(retry > 0){
       await new Promise(r => setTimeout(r, 800));
@@ -172,7 +221,7 @@ async function loadAll(){
   btn.textContent = '刷新中…';
   statusEl.textContent = '更新中…';
 
-  await Promise.all(SOURCES.map(s => loadOne(s)));
+  await Promise.all(SOURCES.filter(s => s.type === 'api').map(s => loadOne(s)));
 
   statusEl.textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN');
   btn.disabled = false;
@@ -182,7 +231,7 @@ async function loadAll(){
 
 async function retryOne(name){
   const s = SOURCES.find(x => x.name === name);
-  if(!s) return;
+  if(!s || s.type === 'link') return;
   const card = document.getElementById('card-' + name);
   card.innerHTML = head(s) + '<div class="err">加载中…</div>';
   await loadOne(s);
