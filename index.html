@@ -48,17 +48,11 @@
           border-radius:6px; padding:3px 12px; font-size:12px; margin-top:2px; cursor:pointer; }
   .empty{ display:none; color:var(--muted); font-size:13px; padding:4px 0; }
   #status{ font-size:12px; color:var(--muted); margin-top:12px; }
-
-  /* 链接卡片（用于 X / Instagram 等无公开 API 的平台） */
   .link-card{ display:block; text-align:center; padding:18px 10px; border-radius:10px;
               border:1px dashed var(--line); color:var(--link); text-decoration:none; font-size:14px; }
   .link-card:hover{ background:rgba(128,128,128,.06); }
   .link-card small{ display:block; color:var(--muted); font-size:12px; margin-top:4px; }
-
-  @media (max-width:560px){
-    body{ padding:12px; }
-    .search{ width:130px; }
-  }
+  @media (max-width:560px){ body{ padding:12px; } .search{ width:130px; } }
 </style>
 </head>
 <body>
@@ -83,30 +77,32 @@
 <script>
 /*
  * type: 'api'  → fetch 获取 JSON 列表
- * type: 'link' → 不 fetch，直接渲染跳转卡片
+ * type: 'link' → 直接渲染跳转卡片，不 fetch
  *
- * api 类型可选配置：
- *   dataPath: 从响应对象中提取列表的路径（默认直接使用响应体）
- *   例如小宇宙 API 返回 { data: [...] }，则 dataPath: 'data'
+ * dataPath: 从响应 JSON 中提取列表数组的路径
+ *   uapis.cn   → { list: [...] }
+ *   xyzrank    → { data: [...] }
  */
 const SOURCES = [
-  { name:'微博',   color:'#e5484d', url:'https://60s.viki.moe/v3/weibo', type:'api' },
-  { name:'知乎',   color:'#1a73e8', url:'https://60s.viki.moe/v3/zhihu', type:'api' },
-  { name:'百度',   color:'#4285f4', url:'https://60s.viki.moe/v3/baidu/hot', type:'api' },
-  { name:'抖音',   color:'#2b2b2b', url:'https://60s.viki.moe/v3/douyin', type:'api' },
-  { name:'B站',    color:'#fb7299', url:'https://60s.viki.moe/v3/bili', type:'api' },
-  { name:'头条',   color:'#d81e06', url:'https://60s.viki.moe/v3/toutiao', type:'api' },
+  { name:'微博',   color:'#e5484d', url:'https://60s.viki.moe/v3/weibo',      type:'api' },
+  { name:'知乎',   color:'#1a73e8', url:'https://60s.viki.moe/v3/zhihu',      type:'api' },
+  { name:'百度',   color:'#4285f4', url:'https://60s.viki.moe/v3/baidu/hot',  type:'api' },
+  { name:'抖音',   color:'#2b2b2b', url:'https://60s.viki.moe/v3/douyin',     type:'api' },
+  { name:'B站',    color:'#fb7299', url:'https://60s.viki.moe/v3/bili',       type:'api' },
+  { name:'头条',   color:'#d81e06', url:'https://60s.viki.moe/v3/toutiao',    type:'api' },
 
-  // 小红书：60s API 的 v2 端点，返回结构与微博/知乎兼容
-  { name:'小红书', color:'#ff2442', url:'https://60s.viki.moe/v2/rednote', type:'api' },
+  // 小红书：60s /v2/rednote 上游 500，换用 uapis.cn，返回 { list: [...] }[reference:2]
+  { name:'小红书', color:'#ff2442',
+    url:'https://uapis.cn/api/v1/misc/hotboard?type=xiaohongshu',
+    type:'api', dataPath:'list' },
 
-  // 小宇宙：使用订阅增长排行榜（日增长）作为“热门”替代
-  // 响应为 { data: [...] }，需要 dataPath 提取
+  // 小宇宙：xyzrank 订阅日增长榜，支持 CORS，返回 { data: [...] }
   { name:'小宇宙', color:'#f5a623',
     url:'https://api.xyzrank.top/v1/stats?sort_by=daily_change&limit=10',
-    type:'api', dataPath:'data' },
+    type:'api', dataPath:'data',
+    fallbackLink:'https://xyzrank.com/' },
 
-  // X / Instagram：无稳定免费公开热榜 JSON API，降级为链接卡片
+  // X / Instagram：无免费公开 CORS 热榜 API，降级为跳转卡片
   { name:'X', color:'#000000', url:'https://trends24.in/', type:'link',
     linkText:'打开 X 趋势榜', linkNote:'通过 trends24.in 查看' },
   { name:'Instagram', color:'#e1306c', url:'https://www.instagram.com/explore/tags/', type:'link',
@@ -139,23 +135,23 @@ SOURCES.forEach(s => {
   grid.appendChild(sec);
 });
 
-/* 从响应中提取列表（兼容数组 和 { data: [...] } 两种结构） */
+/* 从响应中提取列表 */
 function extractList(data, dataPath){
   if(Array.isArray(data)) return data;
   if(dataPath && data && typeof data === 'object'){
     const v = dataPath.split('.').reduce((o, k) => (o == null ? o : o[k]), data);
     if(Array.isArray(v)) return v;
   }
-  // 常见兜底：如果响应本身有 data 数组
+  if(data && Array.isArray(data.list)) return data.list;
   if(data && Array.isArray(data.data)) return data.data;
   return null;
 }
 
-/* 渲染列表卡片 */
+/* 渲染列表 */
 function renderCard(s, list){
   const card = document.getElementById('card-' + s.name);
   const items = list.map(x => {
-    const title = x.title || x.name || '';
+    const title = x.title || x.name || x.keyword || '';
     const link = x.url || x.link || '#';
     const key = s.name + '|' + title;
     const on = FAVS.has(key);
@@ -170,11 +166,16 @@ function renderCard(s, list){
 
 function showErr(s){
   const card = document.getElementById('card-' + s.name);
+  if(s.fallbackLink){
+    card.innerHTML = head(s) +
+      '<a class="link-card" href="'+esc(s.fallbackLink)+'" target="_blank" rel="noopener">' +
+      '打开 '+esc(s.name)+' 排行榜<small>API 暂时不可用，点击跳转查看</small></a>';
+    return;
+  }
   card.innerHTML = head(s) + '<div class="err">暂时取不到数据</div>' +
     '<button class="retry" data-name="' + esc(s.name) + '">重试</button>';
 }
 
-/* 筛选：关键词 + 只看收藏 */
 function applyFilter(){
   document.querySelectorAll('.grid section').forEach(sec => {
     const items = sec.querySelectorAll('ol li');
@@ -191,17 +192,15 @@ function applyFilter(){
   });
 }
 
-/* 加载单个 api 源（失败自动重试一次） */
 async function loadOne(s, retry = 1){
-  if(s.type === 'link') return; // 链接卡片已初始化，无需 fetch
-
+  if(s.type === 'link') return;
   try{
     const res = await fetch(s.url);
     if(!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     const list = extractList(data, s.dataPath);
     if(!list) throw new Error('bad');
-    const filtered = list.slice(0, 10).filter(x => x && (x.title || x.name));
+    const filtered = list.slice(0, 10).filter(x => x && (x.title || x.name || x.keyword));
     if(!filtered.length) throw new Error('empty');
     renderCard(s, filtered);
   }catch(e){
@@ -237,7 +236,6 @@ async function retryOne(name){
   await loadOne(s);
 }
 
-/* 事件委托：收藏 / 重试 */
 grid.addEventListener('click', e => {
   const retry = e.target.closest('.retry');
   if(retry){ retryOne(retry.dataset.name); return; }
@@ -252,14 +250,12 @@ grid.addEventListener('click', e => {
   }
 });
 
-/* 搜索 */
 const searchEl = document.getElementById('search');
 searchEl.addEventListener('input', () => {
   keyword = searchEl.value.trim().toLowerCase();
   applyFilter();
 });
 
-/* 只看收藏 */
 const favBtn = document.getElementById('favOnly');
 favBtn.addEventListener('click', () => {
   onlyFav = !onlyFav;
@@ -267,7 +263,6 @@ favBtn.addEventListener('click', () => {
   applyFilter();
 });
 
-/* 深色模式 */
 const themeBtn = document.getElementById('theme');
 function syncThemeBtn(){
   themeBtn.textContent = document.body.classList.contains('dark') ? '☀️ 浅色' : '🌙 深色';
@@ -283,7 +278,6 @@ themeBtn.addEventListener('click', () => {
   syncThemeBtn();
 });
 
-/* 自动刷新 */
 const autoSel = document.getElementById('auto');
 autoSel.value = localStorage.getItem('hotlist:auto') || '0';
 function setupTimer(){
@@ -295,7 +289,6 @@ function setupTimer(){
 autoSel.addEventListener('change', setupTimer);
 setupTimer();
 
-/* 启动 */
 loadAll();
 </script>
 </body>
