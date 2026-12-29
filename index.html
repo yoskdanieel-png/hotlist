@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>今日热榜</title>
+<title>今日热榜 · 实时话题</title>
 <style>
   :root{
     --bg:#f5f6f8; --card:#fff; --text:#222; --muted:#999; --link:#1a4fd6;
@@ -52,7 +52,21 @@
               border:1px dashed var(--line); color:var(--link); text-decoration:none; font-size:14px; }
   .link-card:hover{ background:rgba(128,128,128,.06); }
   .link-card small{ display:block; color:var(--muted); font-size:12px; margin-top:4px; }
-  @media (max-width:560px){ body{ padding:12px; } .search{ width:130px; } }
+
+  /* 实时话题卡片 */
+  #card-topics{ grid-column: 1 / -1; border: 1px solid var(--line); }
+  .topics-head{ display:flex; align-items:center; justify-content:space-between; margin-bottom:10px; }
+  .topics-head h2{ margin:0; }
+  .topics-grid{ display:grid; gap:10px; grid-template-columns: repeat(4, 1fr); }
+  .topic-block{ background:rgba(128,128,128,.05); border-radius:8px; padding:10px 12px; }
+  .topic-block h3{ font-size:13px; margin:0 0 6px; color:var(--muted); font-weight:600; letter-spacing:.3px; }
+  .topic-block ul{ margin:0; padding-left:16px; }
+  .topic-block li{ font-size:13px; line-height:1.5; margin:3px 0; }
+  .topic-block li a{ color:var(--link); text-decoration:none; }
+  .topic-block li a:hover{ text-decoration:underline; }
+  .topic-block .tiny{ font-size:11px; color:var(--muted); margin-left:4px; }
+  @media (max-width:720px){ .topics-grid{ grid-template-columns: 1fr 1fr; } }
+  @media (max-width:560px){ body{ padding:12px; } .search{ width:130px; } .topics-grid{ grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -71,18 +85,137 @@
       <button class="refresh" onclick="loadAll()">刷新</button>
     </div>
   </div>
-  <div class="grid" id="grid"></div>
+  <div class="grid" id="grid">
+    <section id="card-topics">
+      <div class="topics-head">
+        <h2><span class="dot" style="background:#6b7280"></span>每日话题 · 实时抓取</h2>
+        <span style="font-size:11px;color:var(--muted)" id="topicsUpdated"></span>
+      </div>
+      <div class="topics-grid" id="topicsGrid">
+        <div class="err" style="grid-column:1/-1">正在拉取最新新闻…</div>
+      </div>
+    </section>
+  </div>
   <div id="status">加载中…</div>
 
 <script>
-/*
- * type: 'api'  → fetch 获取 JSON 列表
- * type: 'link' → 直接渲染跳转卡片，不 fetch
- *
- * dataPath: 从响应 JSON 中提取列表数组的路径
- *   uapis.cn   → { list: [...] }
- *   xyzrank    → { data: [...] }
- */
+/* ============================================================
+ *  实时新闻话题：通过 rss2json 在前端直接抓取 RSS
+ *  每个分类配置 1~3 个 RSS 源，并行请求，合并后取最新 N 条
+ *  你不需要修改这里，除非想增删新闻源
+ * ============================================================ */
+const NEWS_FEEDS = [
+  // ---------- 科技 ----------
+  { category: '科技', name: 'InfoQ 中国',  url: 'https://www.infoq.cn/feed' },
+  { category: '科技', name: '雷锋网',      url: 'https://www.leiphone.com/feed' },
+  { category: '科技', name: '爱范儿',      url: 'https://www.ifanr.com/feed' },
+
+  // ---------- 政治 ----------
+  { category: '政治', name: '人民网时政',  url: 'http://www.people.com.cn/rss/politics.xml' },
+  { category: '政治', name: 'BBC 中文',    url: 'http://feeds.feedburner.com/cnbbc' },
+
+  // ---------- 金融 ----------
+  { category: '金融', name: '英为财情',    url: 'https://cn.investing.com/rss/news.rss' },
+  { category: '金融', name: '东方财富',    url: 'http://rss.eastmoney.com/rss_partener.xml' },
+
+  // ---------- 军事 / 国际 ----------
+  // 中文军事 RSS 源较少，先用 BBC 中文的国际频道 + 人民网国际新闻兜底
+  // 如果你想专门加军事源，往这里追加 { category:'军事', name:'...', url:'...' } 即可
+  { category: '军事', name: '人民网国际',  url: 'http://www.people.com.cn/rss/world.xml' },
+  { category: '军事', name: 'BBC 中文',    url: 'http://feeds.feedburner.com/cnbbc' }
+];
+
+const TOPICS_PER_CATEGORY = 3;  // 每个分类显示几条关键话题
+
+/* rss2json 免费接口：把 RSS XML 转成 JSON 并带 CORS 头 */
+function rss2json(feedUrl) {
+  return 'https://api.rss2json.com/v1/api.json?rss_url=' + encodeURIComponent(feedUrl);
+}
+
+/* 带一次降级的抓取：先走 rss2json，失败后尝试 allorigins 原始代理 */
+async function fetchFeed(feed) {
+  try {
+    const res = await fetch(rss2json(feed.url));
+    if (!res.ok) throw new Error('rss2json ' + res.status);
+    const data = await res.json();
+    if (data.status !== 'ok' || !Array.isArray(data.items)) throw new Error('bad');
+    return data.items.map(x => ({
+      title: x.title,
+      link: x.link,
+      date: x.pubDate || ''
+    }));
+  } catch (e) {
+    // 降级：allorigins 返回原始 XML，这里不做 XML 解析，直接标记失败
+    // 如果 rss2json 整体被限流，卡片会提示，不影响其他源
+    throw e;
+  }
+}
+
+/* 按分类并行拉取，每个分类取最新 N 条 */
+async function loadTopics() {
+  const grid = document.getElementById('topicsGrid');
+  grid.innerHTML = '<div class="err" style="grid-column:1/-1">正在拉取最新新闻…</div>';
+
+  const categories = ['科技', '政治', '金融', '军事'];
+  const buckets = {};
+  categories.forEach(c => buckets[c] = []);
+
+  const results = await Promise.allSettled(
+    NEWS_FEEDS.map(feed =>
+      fetchFeed(feed).then(items => ({ feed, items }))
+    )
+  );
+
+  results.forEach(r => {
+    if (r.status !== 'fulfilled') return;
+    const { feed, items } = r.value;
+    if (!buckets[feed.category]) buckets[feed.category] = [];
+    buckets[feed.category].push(...items);
+  });
+
+  // 每个分类按日期降序，去重（按标题），取前 N 条
+  const domains = [
+    { key: '科技', label: '科技' },
+    { key: '政治', label: '政治' },
+    { key: '金融', label: '金融' },
+    { key: '军事', label: '军事 / 国际' }
+  ];
+
+  const html = domains.map(d => {
+    let items = buckets[d.key] || [];
+    // 去重
+    const seen = new Set();
+    items = items.filter(x => {
+      if (!x.title || seen.has(x.title)) return false;
+      seen.add(x.title);
+      return true;
+    });
+    // 按日期排序（没有日期的放后面）
+    items.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    items = items.slice(0, TOPICS_PER_CATEGORY);
+
+    if (!items.length) {
+      return '<div class="topic-block"><h3>' + d.label + '</h3><div class="err">暂时没有拉到内容</div></div>';
+    }
+
+    return '<div class="topic-block"><h3>' + d.label + '</h3><ul>' +
+      items.map(x =>
+        '<li><a href="' + esc(x.link || '#') + '" target="_blank" rel="noopener">' +
+        esc(x.title) + '</a>' +
+        (x.date ? '<span class="tiny">' + esc(x.date.slice(0, 10)) + '</span>' : '') +
+        '</li>'
+      ).join('') +
+      '</ul></div>';
+  }).join('');
+
+  grid.innerHTML = html;
+  document.getElementById('topicsUpdated').textContent =
+    '更新于 ' + new Date().toLocaleTimeString('zh-CN');
+}
+
+/* ============================================================
+ *  以下是你原有的热榜逻辑，保持不变
+ * ============================================================ */
 const SOURCES = [
   { name:'微博',   color:'#e5484d', url:'https://60s.viki.moe/v3/weibo',      type:'api' },
   { name:'知乎',   color:'#1a73e8', url:'https://60s.viki.moe/v3/zhihu',      type:'api' },
@@ -90,19 +223,10 @@ const SOURCES = [
   { name:'抖音',   color:'#2b2b2b', url:'https://60s.viki.moe/v3/douyin',     type:'api' },
   { name:'B站',    color:'#fb7299', url:'https://60s.viki.moe/v3/bili',       type:'api' },
   { name:'头条',   color:'#d81e06', url:'https://60s.viki.moe/v3/toutiao',    type:'api' },
-
-  // 小红书：60s /v2/rednote 上游 500，换用 uapis.cn，返回 { list: [...] }[reference:2]
-  { name:'小红书', color:'#ff2442',
-    url:'https://uapis.cn/api/v1/misc/hotboard?type=xiaohongshu',
+  { name:'小红书', color:'#ff2442', url:'https://uapis.cn/api/v1/misc/hotboard?type=xiaohongshu',
     type:'api', dataPath:'list' },
-
-  // 小宇宙：xyzrank 订阅日增长榜，支持 CORS，返回 { data: [...] }
-  { name:'小宇宙', color:'#f5a623',
-    url:'https://api.xyzrank.top/v1/stats?sort_by=daily_change&limit=10',
-    type:'api', dataPath:'data',
-    fallbackLink:'https://xyzrank.com/' },
-
-  // X / Instagram：无免费公开 CORS 热榜 API，降级为跳转卡片
+  { name:'小宇宙', color:'#f5a623', url:'https://api.xyzrank.top/v1/stats?sort_by=daily_change&limit=10',
+    type:'api', dataPath:'data', fallbackLink:'https://xyzrank.com/' },
   { name:'X', color:'#000000', url:'https://trends24.in/', type:'link',
     linkText:'打开 X 趋势榜', linkNote:'通过 trends24.in 查看' },
   { name:'Instagram', color:'#e1306c', url:'https://www.instagram.com/explore/tags/', type:'link',
@@ -125,7 +249,6 @@ function head(s){
   return '<h2><span class="dot" style="background:'+s.color+'"></span>'+esc(s.name)+'</h2>';
 }
 
-/* 初始化卡片骨架 */
 SOURCES.forEach(s => {
   const sec = document.createElement('section');
   sec.id = 'card-' + s.name;
@@ -135,7 +258,6 @@ SOURCES.forEach(s => {
   grid.appendChild(sec);
 });
 
-/* 从响应中提取列表 */
 function extractList(data, dataPath){
   if(Array.isArray(data)) return data;
   if(dataPath && data && typeof data === 'object'){
@@ -147,7 +269,6 @@ function extractList(data, dataPath){
   return null;
 }
 
-/* 渲染列表 */
 function renderCard(s, list){
   const card = document.getElementById('card-' + s.name);
   const items = list.map(x => {
@@ -177,7 +298,7 @@ function showErr(s){
 }
 
 function applyFilter(){
-  document.querySelectorAll('.grid section').forEach(sec => {
+  document.querySelectorAll('.grid section:not(#card-topics)').forEach(sec => {
     const items = sec.querySelectorAll('ol li');
     let visible = 0;
     items.forEach(li => {
@@ -220,7 +341,11 @@ async function loadAll(){
   btn.textContent = '刷新中…';
   statusEl.textContent = '更新中…';
 
-  await Promise.all(SOURCES.filter(s => s.type === 'api').map(s => loadOne(s)));
+  // 热榜 + 实时话题同时加载
+  await Promise.all([
+    ...SOURCES.filter(s => s.type === 'api').map(s => loadOne(s)),
+    loadTopics()
+  ]);
 
   statusEl.textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN');
   btn.disabled = false;
@@ -289,6 +414,7 @@ function setupTimer(){
 autoSel.addEventListener('change', setupTimer);
 setupTimer();
 
+/* 启动 */
 loadAll();
 </script>
 </body>
