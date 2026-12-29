@@ -5,69 +5,95 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>今日热榜</title>
 <style>
-  body { margin:0; padding:24px; font-family:system-ui,sans-serif; background:#f6f7f9; color:#222; }
-  h1 { font-size:20px; margin:0 0 16px; }
-  .grid { display:grid; gap:16px; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); }
-  section { background:#fff; border-radius:10px; padding:14px 16px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
-  h2 { font-size:15px; margin:0 0 8px; }
+  body { margin:0; padding:18px; font-family:system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif; background:#f5f6f8; color:#222; }
+  .top { display:flex; align-items:center; justify-content:space-between; margin-bottom:14px; }
+  h1 { font-size:20px; margin:0; }
+  button.refresh { border:none; background:#1a4fd6; color:#fff; padding:9px 18px; border-radius:8px; font-size:14px; }
+  .grid { display:grid; gap:14px; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); }
+  section { background:#fff; border-radius:12px; padding:14px 16px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  h2 { font-size:15px; margin:0 0 10px; display:flex; align-items:center; gap:7px; }
+  h2 .dot { width:9px; height:9px; border-radius:50%; display:inline-block; }
   ol { margin:0; padding-left:20px; }
-  li { margin:4px 0; font-size:14px; line-height:1.5; }
+  li { margin:5px 0; font-size:14px; line-height:1.55; }
   a { color:#1a4fd6; text-decoration:none; }
-  a:hover { text-decoration:underline; }
-  .empty { color:#999; font-size:13px; }
+  .err { color:#999; font-size:13px; padding:4px 0; }
+  button.retry { border:1px solid #1a4fd6; color:#1a4fd6; background:#fff; border-radius:6px; padding:3px 12px; font-size:12px; margin-top:2px; }
+  #status { font-size:12px; color:#999; margin-top:12px; }
 </style>
 </head>
 <body>
-  <h1>今日热榜</h1>
-  <div class="grid" id="app">加载中…</div>
+  <div class="top">
+    <h1>今日热榜</h1>
+    <button class="refresh" onclick="loadAll()">刷新</button>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div id="status">加载中…</div>
 
 <script>
 const SOURCES = [
-  ["微博热搜", "weibo"],
-  ["知乎热榜", "zhihu"],
-  ["百度热搜", "baidu/hot"],
-  ["抖音热点", "douyin"],
-  ["哔哩哔哩", "bili"],
-  ["今日头条", "toutiao"],
+  { name:'微博', color:'#e5484d', url:'https://60s.viki.moe/v3/weibo' },
+  { name:'知乎', color:'#1a73e8', url:'https://60s.viki.moe/v3/zhihu' },
+  { name:'百度', color:'#4285f4', url:'https://60s.viki.moe/v3/baidu/hot' },
+  { name:'抖音', color:'#2b2b2b', url:'https://60s.viki.moe/v3/douyin' },
+  { name:'B站',  color:'#fb7299', url:'https://60s.viki.moe/v3/bili' },
+  { name:'头条', color:'#d81e06', url:'https://60s.viki.moe/v3/toutiao' }
 ];
-const BASE = "https://60s.viki.moe/v3";
-const LIMIT = 10;
 
-async function load() {
-  const app = document.getElementById("app");
-  app.textContent = "加载中…";
-  const results = await Promise.allSettled(
-    SOURCES.map(s => fetch(`${BASE}/${s[1]}?limit=${LIMIT}`).then(r => r.json()))
-  );
-  app.innerHTML = "";
-  results.forEach((r, i) => {
-    const sec = document.createElement("section");
-    const h2 = document.createElement("h2");
-    h2.textContent = SOURCES[i][0];
-    sec.appendChild(h2);
-    if (r.status !== "fulfilled" || !Array.isArray(r.value)) {
-      const p = document.createElement("p");
-      p.className = "empty";
-      p.textContent = "暂时取不到数据";
-      sec.appendChild(p);
-    } else {
-      const ol = document.createElement("ol");
-      r.value.forEach(item => {
-        const li = document.createElement("li");
-        const a = document.createElement("a");
-        a.href = item.url || "#";
-        a.target = "_blank";
-        a.rel = "noopener";
-        a.textContent = item.title || "";
-        li.appendChild(a);
-        ol.appendChild(li);
-      });
-      sec.appendChild(ol);
-    }
-    app.appendChild(sec);
-  });
+const grid = document.getElementById('grid');
+const statusEl = document.getElementById('status');
+
+SOURCES.forEach(s => {
+  const sec = document.createElement('section');
+  sec.id = 'card-' + s.name;
+  sec.innerHTML = '<h2><span class="dot" style="background:'+s.color+'"></span>'+s.name+'</h2><div class="err">加载中…</div>';
+  grid.appendChild(sec);
+});
+
+function esc(t){return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+
+function head(s, name){
+  return '<h2><span class="dot" style="background:'+s.color+'"></span>'+name+'</h2>';
 }
-load();
+
+async function loadOne(s){
+  const card = document.getElementById('card-'+s.name);
+  const res = await fetch(s.url);
+  if(!res.ok) throw new Error('HTTP '+res.status);
+  const data = await res.json();
+  if(!Array.isArray(data)) throw new Error('bad');
+  const list = data.slice(0,10).filter(x=>x && x.title);
+  if(!list.length) throw new Error('empty');
+  card.innerHTML = head(s, s.name) + '<ol>' +
+    list.map(x=>'<li><a href="'+(x.url||x.link||'#')+'" target="_blank" rel="noopener">'+esc(x.title)+'</a></li>').join('') +
+    '</ol>';
+}
+
+function showErr(s, msg){
+  const card = document.getElementById('card-'+s.name);
+  card.innerHTML = head(s, s.name) + '<div class="err">'+msg+'</div>' +
+    '<button class="retry" onclick="retryOne(\''+s.name+'\')">重试</button>';
+}
+
+async function loadAll(){
+  statusEl.textContent = '更新中…';
+  for(const s of SOURCES){
+    try { await loadOne(s); }
+    catch(e){ showErr(s, '暂时取不到数据'); }
+    await new Promise(r=>setTimeout(r,1000));
+  }
+  statusEl.textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN');
+}
+
+async function retryOne(name){
+  const s = SOURCES.find(x=>x.name===name);
+  if(!s) return;
+  const card = document.getElementById('card-'+name);
+  card.innerHTML = head(s, name) + '<div class="err">加载中…</div>';
+  try { await loadOne(s); }
+  catch(e){ showErr(s, '暂时取不到数据'); }
+}
+
+loadAll();
 </script>
 </body>
 </html>
